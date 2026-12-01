@@ -61,3 +61,4 @@ npm run lint      # ESLint
 
 - `GET /health` sert de point de contrôle pour vérifier qu'un déploiement répond.
 - `GET /version` permet de savoir quel commit tourne réellement en production.
+test cache
