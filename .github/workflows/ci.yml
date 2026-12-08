@@ -1,14 +1,48 @@
-name: ci
+
+name: CI
 
 on:
   pull_request:
+    branches:
+      - main
 
 jobs:
-  node-version:
+  test:
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: excuses
+        ports:
+          - 5432:5432
+
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/excuses
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout du dépôt
+        uses: actions/checkout@v4
+
+      - name: Installer Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: node --version
+          cache: npm
+
+      - name: Installer les dépendances
+        run: npm ci
+
+      - name: Linter le projet
+        run: npm run lint
+
+      - name: Construire le projet
+        run: npm run build
+
+      - name: Tests unitaires
+        run: npm test
+
+      - name: Tests end-to-end
+        run: npm run test:e2e
