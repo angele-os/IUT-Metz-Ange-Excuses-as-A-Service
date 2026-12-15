@@ -132,20 +132,32 @@ Pipeline : `.github/workflows/ci.yml` (jobs `test` et `security` → `image` →
  
 | Patch | Job qui va échouer (prédiction) | Pourquoi | Constat (job, ligne de log, cause) | Prédiction juste ? |
 |---|---|---|---|---|
-| 01 | **À COMPLÉTER** | **À COMPLÉTER** | **À COMPLÉTER** | **À COMPLÉTER** |
-| 02 | **À COMPLÉTER** | **À COMPLÉTER** | **À COMPLÉTER** | **À COMPLÉTER** |
-| 03 | **À COMPLÉTER** | **À COMPLÉTER** | **À COMPLÉTER** | **À COMPLÉTER** |
+| 01 | `test` (étape `npm test`) | `excuses.service.ts:35` passe `votes += 1` à `votes += 2`. Le test unitaire « incrémente les votes de exactement 1 » attend 3 et reçoit 4. Le test e2e du vote échouerait aussi (1 attendu, 2 reçu), mais il ne tourne pas : `npm test` échoue avant. `security` reste vert, `image` est sauté sur une PR. | **À COMPLÉTER** | **À COMPLÉTER** |
+| 02 | aucun sur la PR (Trivy, dans `image`, échoue seulement au merge sur `main`) | `minimist` 1.2.5 est ajouté dans `dependencies`, avec un `package-lock.json` cohérent : `npm ci`, lint, build et tests passent (la lib n'est pas utilisée) et gitleaks ne voit aucun secret. Mon job `image` ne tourne que sur `push`, donc Trivy ne scanne pas la PR. Sur `main`, Trivy doit signaler une faille de `minimist` < 1.2.6 (prototype pollution, CVE-2021-44906) : la dépendance est dans l'image, qui installe avec `npm ci --omit=dev`. | **À COMPLÉTER** | **À COMPLÉTER** |
+| 03 | `security` (étape `Scan for secrets`) | `src/integrations/github.ts`, ligne 3, contient un jeton au format `ghp_…` (clé d'accès personnelle GitHub) : gitleaks le détecte et sort en code 1. Le fichier est du TypeScript valide et non importé, donc `test` reste vert ; `image` est sauté sur une PR. | **À COMPLÉTER** | **À COMPLÉTER** |
  
 ### Patch 4 — `04-piege-qui-passe.patch`
  
-- **Prédiction** (le pipeline bloque-t-il le patch ?) : **À COMPLÉTER**
-- **Route cassée, code HTTP, message d'erreur du log Render** : **À COMPLÉTER**
+- **Prédiction** (le pipeline bloque-t-il le patch ?) : **non**. Le patch remplace `RANDOM()` par `RAND()` à la ligne 21 de `src/excuses/excuses.service.ts`. Le code compile et passe le lint. Aucun test ne touche `findRandom` : le test unitaire remplace `createQueryBuilder` par un mock jamais utilisé, et le test e2e ne contient aucun `GET /excuses/random`. gitleaks ne trouve rien, aucune dépendance n'est ajoutée donc Trivy est vert. Sans smoke test, l'image est publiée, le deploy hook est appelé, et `/version` renvoie le bon sha : `deploy` est vert.
+- **Observation prédite** : `/health` et `/excuses` répondent 200, `/excuses/random` répond **500**. `RAND()` est une fonction MySQL, PostgreSQL ne connaît que `RANDOM()` : le log Render devrait afficher une erreur du type `function rand() does not exist`. Observation réelle (code HTTP, message du log) : **À COMPLÉTER**
 - **Retour arrière** (deploy hook avec l'`imgURL` du `sha-…` précédent) : **À COMPLÉTER**
-- **Avec le smoke test** (prédiction : job rouge, pas de push ni de déploiement) : **À COMPLÉTER**
+- **Avec le smoke test** : prédiction : le job `image` devient rouge à l'étape `Smoke test`, car `curl -f` reçoit un 500 sur `/excuses/random` et sort en code 22. `Push image`, `deploy` et `notify-ok` sont sautés, `notify-ko` envoie le message ❌. Observation réelle : **À COMPLÉTER**
  
 ### Fiche d'incident — patch 4
  
-À remplir avec le modèle du `README.md` de la branche `sabotage` (la cause racine cite un fichier et une ligne) : **À COMPLÉTER**
+```markdown
+# Fiche d'incident — `/excuses/random` renvoie 500 après le refactor du tirage aléatoire
+
+- **Date / Auteur de la fiche** : 15 décembre 2026 — Ange Bonkoski
+- **Commit / PR incriminé** : « refactor: tirage aléatoire » (`04-piege-qui-passe.patch`, branche `sabotage-04`) — PR n° **À COMPLÉTER**
+- **Symptôme observé** : `GET /excuses/random` répond HTTP 500 (code et message du log Render à confirmer : **À COMPLÉTER**). `GET /health` et `GET /excuses` répondent normalement, et `/version` affiche le nouveau sha : le site a l'air sain.
+- **Job(s) en échec** : aucun dans le pipeline d'origine (`test`, `security`, `image`, `deploy` verts, déploiement terminé). Avec le smoke test : job `image`, étape `Smoke test`.
+- **Cause racine** : `src/excuses/excuses.service.ts`, ligne 21 : `.orderBy('RANDOM()')` est devenu `.orderBy('RAND()')`. `RAND()` n'existe pas dans PostgreSQL (c'est la syntaxe de MySQL), la requête échoue à l'exécution.
+- **Garde-fou qui aurait dû l'attraper** : un test e2e sur `GET /excuses/random` contre un vrai Postgres, ou le smoke test sur l'image.
+- **Pourquoi il est passé** : aucun test ne couvre cette route. Le test unitaire moque `createQueryBuilder` et n'appelle jamais `findRandom`, le test e2e n'appelle pas `/excuses/random`. gitleaks et Trivy ne vérifient pas le comportement, et `/health` ne touche pas la base. C'est un faux négatif de couverture : le pipeline vérifie que le code compile et que le service démarre, pas que cette requête SQL fonctionne.
+- **Correctif** : `git apply -R patches/04-piege-qui-passe.patch`, commit « revert: tirage aléatoire », push. En urgence : retour arrière du déploiement en rejouant le deploy hook avec l'`imgURL` du `sha-…` précédent.
+- **Action préventive** : ajouter un test e2e `GET /excuses/random` (200 et une excuse non vide), garder le smoke test bloquant avant le push de l'image, et relire avec attention toute PR qui touche une requête SQL.
+```
  
 ## Partie B — Sous le capot
  
@@ -177,8 +189,8 @@ Règle : chaque contrôle va à l'endroit où l'objet qu'il vérifie existe, et 
 | Garde-fou | Où | Ce qu'il attrape pour `/excuses/random` |
 |---|---|---|
 | Lint | job `test`, PR + push | erreurs de code évidentes, avant tout le reste |
-| Test unitaire | job `test` | la logique du service qui choisit l'excuse |
-| Test e2e | job `test`, avec un vrai Postgres | la route répond bien, du contrôleur jusqu'à la base, depuis le code source |
+| Test unitaire | job `test` | la logique du service qui choisit l'excuse (aujourd'hui, `findRandom` n'est pas testé) |
+| Test e2e | job `test`, avec un vrai Postgres | la route répond bien, du contrôleur jusqu'à la base, depuis le code source (il manque un test sur `/excuses/random`, ce que le patch 4 a révélé) |
 | gitleaks | job `security`, PR + push, en parallèle | un secret dans le dépôt, avant qu'une image soit construite |
 | Trivy | job `image`, après le build et avant le push | des failles connues dans l'image |
 | Smoke test | job `image`, après Trivy, avant le push | la route sur l'image réellement construite, en mode production, avec les migrations compilées |
@@ -187,5 +199,9 @@ Le smoke test est le dernier filtre avant la publication : rien n'est poussé su
  
 ### 5. Patchs 1 à 3 : quel garde-fou les a arrêtés, et pourquoi pas les autres ?
  
-**À COMPLÉTER** après avoir observé les trois constats (la réponse dépend du contenu des patchs).
+- **Patch 1** : arrêté par les **tests** (`npm test`). Le code reste du TypeScript valide : le lint et le build passent. Il ne contient ni secret ni dépendance douteuse, donc gitleaks et Trivy ne voient rien. Le smoke test n'aurait rien vu non plus, car il ne fait que `/health` et `/excuses/random`, jamais un vote. Seul un test qui vérifie la valeur du compteur peut attraper une erreur de logique.
+- **Patch 2** : arrêté par **Trivy**, qui compare les versions des paquets de l'image à une base de failles connues. Le patch ne casse aucun comportement : les tests, le lint, le build et le smoke test passent. gitleaks cherche des secrets, pas des versions vulnérables. Comme Trivy est dans le job `image`, il ne voit ce patch qu'au push sur `main`, pas sur une PR.
+- **Patch 3** : arrêté par **gitleaks**, qui cherche des motifs de secrets dans les fichiers. Le jeton est une simple chaîne de caractères, le code compile et ne casse rien : les tests, le lint, le build et le smoke test passent. Trivy peut aussi signaler des secrets dans l'image, mais gitleaks l'arrête plus tôt, avant tout build.
+
+Chaque garde-fou regarde une seule chose (un comportement, une version, un motif de secret), et chaque patch ne casse que cette chose.
  
