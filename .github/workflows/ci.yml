@@ -1,15 +1,13 @@
-
-name: CI
+name: ci
 
 on:
   pull_request:
-    branches:
-      - main
+  push:
+    branches: [main]
 
 jobs:
   test:
     runs-on: ubuntu-latest
-
     services:
       postgres:
         image: postgres:16-alpine
@@ -18,30 +16,38 @@ jobs:
           POSTGRES_DB: excuses
         ports:
           - 5432:5432
-
     env:
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/excuses
     steps:
-      - name: Checkout du dépôt
-        uses: actions/checkout@v4
-
-      - name: Installer Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test
+      - run: npm run test:e2e
 
-      - name: Installer les dépendances
-        run: npm ci
-
-      - name: Linter le projet
-        run: npm run lint
-
-      - name: Construire le projet
-        run: npm run build
-
-      - name: Tests unitaires
-        run: npm test
-
-      - name: Tests end-to-end
-        run: npm run test:e2e
+  image:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Login to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and push image
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/excuses-as-a-service"
+          TAG="sha-${GITHUB_SHA:0:7}"
+          docker build \
+            --build-arg GIT_SHA="${GITHUB_SHA:0:7}" \
+            --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            -t "${IMAGE}:${TAG}" \
+            .
+          docker push "${IMAGE}:${TAG}"
