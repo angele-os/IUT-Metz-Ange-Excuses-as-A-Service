@@ -181,6 +181,8 @@ Le plus dangereux ici est le **faux négatif** : le pipeline reste vert, donc il
 ### 3. Tester l'image et pas seulement le code source
  
 `npm audit` examine le `package-lock.json` du dépôt : c'est la liste de dépendances que j'ai écrite, devDependencies comprises. L'image que je publie contient autre chose : le système (paquets Alpine comme `openssl` ou `musl`), le runtime Node et npm eux-mêmes, et seulement les dépendances de production (`npm ci --omit=dev`). Les failles du système de base ou de Node n'apparaissent pas dans `npm audit`, alors que les failles des devDependencies y apparaissent alors qu'elles ne sont pas dans l'image. Trivy sur l'image teste donc exactement l'artefact qui sera déployé. L'idée est de tester ce qu'on livre. Les deux se complètent : `npm audit` ou `trivy fs` donnent un retour rapide sur le dépôt, Trivy sur l'image est le dernier contrôle avant la publication.
+
+Je l'ai constaté dès le premier passage de Trivy sur `main` : le scan a échoué avec **22 failles HIGH**, toutes dans `tar` 7.5.22, un paquet embarqué par `npm` dans l'image de base (`usr/local/lib/node_modules/npm/node_modules/tar`). Dans le même rapport, Alpine et mes dépendances (`app/node_modules`) étaient à 0 faille. Ni `npm audit` ni un scan du dépôt n'auraient vu ce problème, puisque ce `tar` ne figure pas dans mon `package-lock.json`. Comme l'application n'utilise pas npm à l'exécution (`CMD ["node", "dist/main"]`), j'ai supprimé npm de l'image finale dans le `Dockerfile`, juste après `npm ci --omit=dev`.
  
 ### 4. Où placer chaque garde-fou pour `/excuses/random`
  

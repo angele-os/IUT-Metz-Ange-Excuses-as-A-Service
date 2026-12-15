@@ -14,7 +14,10 @@ WORKDIR /app
 ENV NODE_ENV=production
 
 COPY package*.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+# npm n'est pas utile à l'exécution (CMD node dist/main). On le retire de l'image finale :
+# le paquet `tar` qu'il embarque (usr/local/lib/node_modules/npm) portait 22 failles HIGH repérées par Trivy.
+RUN npm ci --omit=dev && npm cache clean --force \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 COPY --from=build /app/dist ./dist
 
