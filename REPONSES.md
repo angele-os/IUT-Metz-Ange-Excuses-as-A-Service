@@ -9,7 +9,55 @@ Sommaire : [Exercice 01](#exercice-01--containeriser-excuses-as-a-service) · [E
 
 # Exercice 01 — Containeriser Excuses-as-a-Service
 
-> **À COMPLÉTER avant le rendu** : les 6 questions de la Partie B de l'exercice 01 ne sont pas dans mes notes. Copie ici l'énoncé de chacune, puis ses réponses. Les mesures et constats de mon compte rendu (images de 634 Mo à 374 Mo, 16,5 s à 1,2 s grâce au cache, `localhost` vs `db:5432`, secrets hors de l'image) sont une bonne base.
+## 1. Couches et cache
+
+Dans mon Dockerfile, ce qui change **rarement** : `FROM`, `WORKDIR`, `COPY package*.json ./` et `RUN npm ci`. Ces deux dernières ne sont rejouées que quand mes dépendances changent. Ce qui change **à chaque commit** : `COPY . .` et `RUN npm run build`, puisque mon code source change tout le temps.
+
+Docker met chaque instruction en cache sous forme de couche. Dès qu'une couche est invalidée (un fichier copié a changé), toutes les couches suivantes sont reconstruites. En copiant d'abord seulement `package*.json`, la couche `npm ci` ne dépend que de ces deux fichiers : modifier le code n'y touche pas. Si je mettais `COPY . .` avant `npm ci`, la moindre modification d'un fichier réinstallerait toutes les dépendances. Je l'ai mesuré : après une modification de `README.md`, `COPY package*.json` et `npm ci` sont `CACHED`, et le build passe de **16,5 s à 1,2 s**.
+
+---
+
+## 2. `.dockerignore`
+
+Sans lui, `COPY . .` enverrait dans le contexte de build, puis dans l'image, tout ce qui se trouve dans le dossier :
+- `.env` : mes secrets (par exemple une `DATABASE_URL`) seraient copiés dans une couche de l'image. Comme mon paquet GHCR est public, n'importe qui pourrait les extraire avec `docker history` ou en explorant l'image ;
+- `node_modules` : un dossier installé sur ma machine (un Mac ARM64) écraserait celui de `npm ci` fait dans le conteneur Linux, avec des binaires qui ne correspondent pas à l'architecture ;
+- `dist`, `coverage`, `*.log` : des résultats d'anciens builds ou de tests, qui alourdissent l'image et peuvent contredire ce que le build régénère ;
+- `.git` : tout l'historique du dépôt, et chaque commit invaliderait le cache de `COPY . .`.
+
+Avec un `.dockerignore`, le contexte envoyé est passé de **517 ko à 4 ko** dans mes mesures. L'image est plus petite, le build plus rapide, et les secrets n'y entrent pas.
+
+---
+
+## 3. Image vs conteneur
+
+Une **image** est un modèle en lecture seule, fait de couches empilées : c'est ce que j'ai construit avec `docker build` (`excuses`) et poussé sur GHCR. Un **conteneur** est une instance de cette image en cours d'exécution : Docker ajoute par-dessus une fine couche inscriptible et un processus. Je peux lancer plusieurs conteneurs depuis la même image, comme plusieurs processus depuis un même programme.
+
+Quand un conteneur s'arrête, il existe toujours (visible avec `docker ps -a`), avec sa couche inscriptible, jusqu'à ce qu'on le supprime avec `docker rm`. Avec `--rm`, comme dans mes commandes, il est supprimé dès son arrêt et tout ce qu'il avait écrit disparaît. L'image, elle, n'est pas modifiée. C'est pour cela que le nom `excuses` peut rester « utilisé » par un conteneur arrêté : j'ai eu l'erreur `Conflict. The container name "/excuses" is already in use` et j'ai dû faire `docker rm -f excuses`.
+
+---
+
+## 4. `npm ci` vs `npm install`
+
+`npm ci` installe **exactement** ce que décrit `package-lock.json` : il supprime d'abord `node_modules`, ne modifie jamais le lockfile, et échoue si `package.json` et `package-lock.json` ne sont pas cohérents. `npm install` peut choisir des versions plus récentes dans les intervalles de `package.json` (par exemple `^12.0.1`) et réécrire le lockfile.
+
+`package.json` ne donne que des intervalles de versions. `package-lock.json` fige la version exacte de **toute** l'arborescence, dépendances indirectes comprises, avec leur empreinte d'intégrité. Avec lui, mon build d'aujourd'hui, celui de demain et celui du serveur de CI installent les mêmes versions : c'est ce qui rend un build reproductible. Dans un Dockerfile, c'est essentiel : deux builds du même commit doivent donner la même image.
+
+---
+
+## 5. La taille
+
+Une image de 400 Mo coûte à chaque étape : le `docker push` vers GHCR est plus long (ma première image naïve pesait 140 Mo compressée contre 78,6 Mo pour l'image multi-étapes) et Render doit la télécharger à chaque déploiement, donc chaque mise en ligne et chaque retour arrière sont plus lents. Sur l'instance gratuite, qui s'endort et se réveille, ça allonge aussi le démarrage. Elle occupe aussi plus de place dans le registre et sur chaque machine qui la tire.
+
+Une grosse image contient aussi souvent plus de choses inutiles en production (outils de build, dépendances de développement), donc une surface d'attaque plus grande et plus de failles à surveiller. Dans mon cas, le multi-étapes a fait passer l'image de **634 Mo à 374 Mo** : le code compilé `dist/` ne pèse que 160 ko, l'essentiel est l'image de base et les dépendances de production.
+
+---
+
+## 6. `localhost`
+
+Dans un conteneur, `localhost` désigne **le conteneur lui-même** : chaque conteneur a sa propre interface réseau. Mon appli cherche donc Postgres sur le port 5432 de son propre conteneur, où rien n'écoute, et la connexion échoue (`ECONNREFUSED`). En local, ça marchait parce que j'avais publié le port de Postgres (`-p 5432:5432`) sur ma machine, que `localhost` désigne alors.
+
+Il faut utiliser à la place le **nom du conteneur** de la base sur le réseau Docker : `db:5432`, comme dans `postgres://postgres:<mdp>@db:5432/excuses`. Sur un réseau défini par l'utilisateur (`excuses-net`), le DNS interne de Docker résout `db`. En production, c'est l'hôte distant de Neon, avec `?sslmode=require`.
 
 ---
 
