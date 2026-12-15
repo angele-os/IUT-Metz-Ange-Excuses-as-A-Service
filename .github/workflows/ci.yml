@@ -30,8 +30,15 @@ jobs:
       - run: npm test
       - run: npm run test:e2e
 
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Scan for secrets
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/repo" zricethezav/gitleaks:v8.30.1 dir /repo
+
   image:
-    needs: test
+    needs: [test, security]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
@@ -39,18 +46,63 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
-      - name: Login to GHCR
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-      - name: Build and push image
+      - name: Compute image metadata
+        id: meta
         run: |
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/excuses-as-a-service"
-          TAG="sha-${GITHUB_SHA:0:7}"
-          docker build \
-            --build-arg GIT_SHA="${GITHUB_SHA:0:7}" \
-            --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            -t "${IMAGE}:${TAG}" \
-            .
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/excuses-as-a-service" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+          echo "sha7=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: excuses:ci
+          build-args: |
+            GIT_SHA=${{ steps.meta.outputs.sha7 }}
+            BUILD_DATE=${{ steps.meta.outputs.date }}
+      - name: Scan image (Trivy)
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 image --severity HIGH,CRITICAL --exit-code 1 excuses:ci
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          docker network create smoke
+          docker run -d --name pg --network smoke \
+            -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=excuses postgres:16-alpine
+          # -h 127.0.0.1 : le serveur d'initialisation temporaire n'écoute pas en TCP,
+          # donc on n'obtient « prêt » que lorsque le vrai serveur est démarré.
+          for i in $(seq 1 30); do
+            docker exec pg pg_isready -h 127.0.0.1 -U postgres -d excuses && break
+            sleep 2
+          done
+          docker exec pg pg_isready -h 127.0.0.1 -U postgres -d excuses
+          docker run -d --name app --network smoke -p 3000:3000 \
+            -e DATABASE_URL=postgres://postgres:postgres@pg:5432/excuses excuses:ci
+          for i in $(seq 1 30); do
+            curl -fsS localhost:3000/health && break
+            sleep 2
+          done
+          curl -fsS localhost:3000/health
+          # -f est obligatoire : sans lui, curl avale le HTTP 500 et le job reste vert
+          curl -fsS localhost:3000/excuses/random
+      - name: Smoke test logs
+        if: failure()
+        run: docker logs app || true
+      - name: Push image
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          docker tag excuses:ci "${IMAGE}:${TAG}"
           docker push "${IMAGE}:${TAG}"
+
   deploy:
     needs: image
     runs-on: ubuntu-latest
@@ -73,7 +125,7 @@ jobs:
           echo "La version ${GITHUB_SHA:0:7} n'est jamais arrivée"
           exit 1
   notify-ko:
-    needs: [test, image, deploy]
+    needs: [test, security, image, deploy]
     if: failure()
     runs-on: ubuntu-latest
     steps:
